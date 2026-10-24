@@ -9,6 +9,7 @@ import shlex
 import sys
 
 from .common import Refused, contained
+from .shell_policy import evaluate, split_segments, GIT_OPTS_WITH_VALUE, GIT_OPTS_NO_VALUE
 
 
 def expand_protected(paths, max_entries=100000, seconds=5):
@@ -45,6 +46,29 @@ def protected_path(path, cwd, protected):
     return any(contained(candidate, root) or contained(root, candidate) for root in protected)
 
 
+def safe_protected_read(command):
+    """Permit simple reads and Git index operations, never a mixed write chain."""
+    if re.search(r"[<>]|\b(?:delete|exec)\b", command):
+        return False
+    for tokens in split_segments(command):
+        name = Path(tokens[0]).name
+        if name in {"ls", "cat", "head", "tail", "stat", "file", "rg", "grep", "find", "cd", "pwd"}:
+            continue
+        if name == "git":
+            rest = tokens[1:]
+            while rest and rest[0].startswith("-"):
+                if rest[0] in GIT_OPTS_WITH_VALUE:
+                    rest = rest[2:]
+                elif rest[0] in GIT_OPTS_NO_VALUE:
+                    rest = rest[1:]
+                else:
+                    return False
+            if rest and rest[0] in {"add", "status", "diff", "log", "show", "ls-files", "rev-parse"}:
+                continue
+        return False
+    return True
+
+
 def inspect(tool, args, cwd, protected=()):
     if not isinstance(args, dict) or not isinstance(cwd, str):
         raise Refused("malformed protection payload")
@@ -54,6 +78,10 @@ def inspect(tool, args, cwd, protected=()):
         command = args.get("command", args.get("cmd", args.get("CommandLine")))
         if not isinstance(command, str):
             raise Refused("shell command missing")
+        findings = evaluate(command, cwd=cwd)
+        if findings:
+            raise Refused("; ".join(dict.fromkeys(reason for _, reason in findings))
+                          + ". Blocked by the guard; obtain explicit authority and use a separately reviewed action.")
         destructive = [r"\bgit\b[^\n;&|]*\breset\b[^\n;&|]*--hard\b",
                        r"\bgit\b[^\n;&|]*\bclean\b[^\n;&|]*-[a-zA-Z]*f",
                        r"\bgit\b[^\n;&|]*\bpush\b[^\n;&|]*(--force|-f\b|--mirror|--prune|--delete|\s:[^\s]+)",
@@ -66,8 +94,8 @@ def inspect(tool, args, cwd, protected=()):
             if token.startswith("-") or token in {"rm", "rmdir", "unlink", "mv", "cp"}:
                 continue
             if protected_path(token, cwd, protected):
-                if re.match(r"^\s*(ls|cat|head|tail|stat|file|rg|grep|find)\b", command) and not re.search(r"[>;]|\b(delete|exec)\b", command):
-                    return
+                if safe_protected_read(command):
+                    continue
                 raise Refused("command touches a protected path; use a read-only interface")
         return
     if tool in {"Edit", "Write", "Delete", "edit_file", "write_file", "delete_file",
@@ -79,7 +107,7 @@ def inspect(tool, args, cwd, protected=()):
             raise Refused("protected path is read-only")
         return
     if tool == "apply_patch":
-        patch = args.get("patch", args.get("input", ""))
+        patch = args.get("command", args.get("patch", args.get("input", "")))
         paths = re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", patch, re.M)
         if not paths:
             raise Refused("unrecognized patch payload")
@@ -119,9 +147,12 @@ def hook(harness, policy):
             declaration = directory / ".agent-guards.json"
             if declaration.is_file():
                 guards = json.loads(declaration.read_text())
-                paths = guards.get("protected_paths", []) + guards.get("protected_dirs", [])
-                if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
-                    raise Refused("malformed project protected paths")
+                paths = []
+                for key in ("protected_paths", "protected_dirs", "protected"):
+                    values = guards.get(key, [])
+                    if not isinstance(values, list) or not all(isinstance(path, str) for path in values):
+                        raise Refused("malformed project protected paths")
+                    paths.extend(values)
                 protected += [str(Path(path).expanduser() if Path(path).is_absolute() else directory / path) for path in paths]
             if (directory / ".git").exists():
                 break
