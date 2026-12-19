@@ -100,7 +100,10 @@ def inspect(tool, args, cwd, protected=()):
         return
     if tool in {"Edit", "Write", "Delete", "edit_file", "write_file", "delete_file",
                 "write_to_file", "replace_file_content", "multi_replace_file_content"}:
-        path = args.get("file_path", args.get("path", args.get("TargetFile")))
+        path = next(
+            (args.get(k) for k in ("file_path", "path", "Path", "TargetFile") if isinstance(args.get(k), str)),
+            None,
+        )
         if not isinstance(path, str):
             raise Refused("write path missing")
         if protected_path(path, cwd, protected):
@@ -113,6 +116,13 @@ def inspect(tool, args, cwd, protected=()):
             raise Refused("unrecognized patch payload")
         if any(protected_path(path, cwd, protected) for path in paths):
             raise Refused("patch changes protected evidence")
+        return
+    if isinstance(tool, str) and tool.startswith("mcp__"):
+        # Permit configured MCP tools unless an argument targets a protected path.
+        for key in ("file_path", "path", "Path", "TargetFile"):
+            value = args.get(key)
+            if isinstance(value, str) and protected_path(value, cwd, protected):
+                raise Refused("MCP tool call targets a protected path")
         return
     raise Refused(f"unrecognized tool {tool!r}; inspect before permitting it")
 
@@ -160,4 +170,6 @@ def hook(harness, policy):
     except Exception as error:
         reason = str(error)
     print(json.dumps(hook_result(harness, reason)))
+    if harness == "antigravity":
+        return 0
     return 2 if reason else 0
