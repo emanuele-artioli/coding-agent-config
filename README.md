@@ -43,6 +43,24 @@ mutation, refuses subsequent user-edit conflicts, and supports exact rollback.
 A Cursor global rule must be pasted into its User Rules UI or installed as a
 managed per-project rule. Hooks require native loading/trust verification.
 
+The global guard accepts Codex's `tool_input.command` patch payload as well as
+legacy `patch`/`input` payloads. Project `.agent-guards.json` files may declare
+`protected`, `protected_paths`, or `protected_dirs`; these protections are
+additive and include symlink targets. Ordinary patches, protected-file reads,
+Git staging, pushes and pull-request merges remain usable.
+
+The command guard blocks only irreversible steps: protected/sweeping recursive
+deletion, force/mirror/prune/delete pushes and `+ref`/`:ref` refspecs, and
+destructive local Git operations (`reset --hard`, `clean -f`, `worktree remove`,
+`reflog expire`, `gc --prune`). Plain pushes to any branch, including `main`,
+and pull-request merges (`gh pr merge`, REST/GraphQL) pass, because a
+fast-forward push or merge can be reverted. Shell wrappers receive the same
+targeted checks. Approval-sensitive operations return `deny`,
+not Codex's unsupported `ask`; a native approval cannot override a hook denial.
+The user must perform a blocked operation separately after reviewing it.
+These checks inspect command text, not arbitrary programs' behavior; retain
+OS sandboxing and do not treat hook trust as proof of containment.
+
 ## Task contract
 
 Copy an example from `examples/` and replace project-specific paths and checks.

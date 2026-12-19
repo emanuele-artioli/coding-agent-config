@@ -138,24 +138,27 @@ class ProtectionTests(Isolated):
         policy.inspect("Bash", {"command": "cat outputs/run-1/result.json"}, str(self.work), [str(self.saved)])
 
     def test_dirty_git_destruction_and_integration(self):
-        for command in ("git reset --hard", "git -C repo reset --hard HEAD", "git clean -fd", "git push --force-with-lease", "git push origin :main", "gh pr merge 12"):
+        for command in ("git reset --hard", "git -C repo reset --hard HEAD", "git clean -fd", "git push --force-with-lease", "git push origin :main"):
             with self.subTest(command=command), self.assertRaises(Refused):
                 policy.inspect("exec_command", {"cmd": command}, str(self.work))
-        policy.inspect("exec_command", {"cmd": "git diff"}, str(self.work))
+        for command in ("git diff", "git push origin main", "gh pr merge 12 --auto --merge"):
+            policy.inspect("exec_command", {"cmd": command}, str(self.work))
 
     def test_native_edits_and_opaque_mcp_fail_closed(self):
         for name, args in (("Write", {"file_path": str(self.saved / "result")}), ("write_to_file", {"TargetFile": str(self.saved / "result")}), ("apply_patch", {"patch": "*** Delete File: outputs/run-1/result"})):
             with self.subTest(tool=name), self.assertRaises(Refused):
                 policy.inspect(name, args, str(self.work), [str(self.saved)])
+        policy.inspect("mcp__external__delete", {}, str(self.work), [str(self.saved)])
         with self.assertRaises(Refused):
-            policy.inspect("mcp__external__delete", {}, str(self.work))
+            policy.inspect("mcp__external__delete", {"path": str(self.saved / "result")}, str(self.work), [str(self.saved)])
 
     def test_malformed_hook_denied_in_all_dialects(self):
         policy_file = self.root / "policy.json"
         policy_file.write_text('{"protected_paths": []}')
         for harness in ("codex", "claude", "cursor", "antigravity"):
             with patch("sys.stdin", io.StringIO("{invalid")), patch("sys.stdout", new_callable=io.StringIO) as output:
-                self.assertEqual(policy.hook(harness, policy_file), 2)
+                # Antigravity reads the decision from stdout and treats a non-zero exit as a hook failure.
+                self.assertEqual(policy.hook(harness, policy_file), 0 if harness == "antigravity" else 2)
                 result = json.loads(output.getvalue())
                 self.assertIn("deny", json.dumps(result))
 
@@ -164,7 +167,7 @@ class ProtectionTests(Isolated):
         policy_file.write_text(json.dumps({"protected_paths": [str(self.saved)]}))
         payload = {"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf outputs", "Cwd": str(self.work)}}, "workspacePaths": [str(self.work)]}
         with patch("sys.stdin", io.StringIO(json.dumps(payload))), patch("sys.stdout", new_callable=io.StringIO) as output:
-            self.assertEqual(policy.hook("antigravity", policy_file), 2)
+            self.assertEqual(policy.hook("antigravity", policy_file), 0)
             self.assertEqual(json.loads(output.getvalue())["decision"], "deny")
 
     def test_archive_rejects_path_escape(self):

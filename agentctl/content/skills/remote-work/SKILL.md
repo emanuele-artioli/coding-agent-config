@@ -17,6 +17,7 @@ Inspect `status` and bounded `logs` on the same task after disconnects. Never
 resubmit an unknown task. `continue` resumes its recorded native session;
 changing harnesses requires `handoff` and a fresh task. `cancel` retains work.
 Successful remote coding tasks publish a branch and draft PR unless the project
-restricts publication. Do not merge or deploy without explicit authority.
+restricts publication. Merge when the project's rules call for it; do not
+deploy without explicit authority.
 
 Use `agentctl --help` and the installed package's README for the task contract.
