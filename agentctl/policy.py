@@ -85,10 +85,9 @@ def inspect(tool, args, cwd, protected=()):
         destructive = [r"\bgit\b[^\n;&|]*\breset\b[^\n;&|]*--hard\b",
                        r"\bgit\b[^\n;&|]*\bclean\b[^\n;&|]*-[a-zA-Z]*f",
                        r"\bgit\b[^\n;&|]*\bpush\b[^\n;&|]*(--force|-f\b|--mirror|--prune|--delete|\s:[^\s]+)",
-                       r"\bgit\b[^\n;&|]*\b(worktree\s+remove|reflog\s+expire|gc\s+.*--prune)",
-                       r"\bgh\s+pr\s+merge\b"]
+                       r"\bgit\b[^\n;&|]*\b(worktree\s+remove|reflog\s+expire|gc\s+.*--prune)"]
         if any(re.search(pattern, command) for pattern in destructive):
-            raise Refused("destructive Git/integration operation requires explicit recovery authority")
+            raise Refused("destructive Git operation requires explicit recovery authority")
         tokens = shlex.split(command, posix=True)
         for token in tokens:
             if token.startswith("-") or token in {"rm", "rmdir", "unlink", "mv", "cp"}:

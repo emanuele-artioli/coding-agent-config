@@ -11,8 +11,9 @@ Transfer only the requested revision and explicitly selected local changes.
 Keep completed evidence and raw data read-only and write new runs separately.
 Preserve paused work and archive recoverable state before authorized cleanup.
 
-Commits, branch pushes and draft PRs are authorized within the assigned task
-unless the project restricts them. Merging, deployment, destructive changes,
+Commits, pushes, pull requests and merges are authorized within the assigned
+task unless the project restricts them; a plain push or merge can be reverted.
+Deployment, irreversible changes (force pushes, history rewrites, deleting data),
 paid compute, and exceeding assigned budgets require explicit authority.
 Use existing subscriptions and native model defaults; do not silently switch
 providers or fall back to paid APIs.

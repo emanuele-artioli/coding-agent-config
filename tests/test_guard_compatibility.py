@@ -70,29 +70,21 @@ class GuardCompatibilityTests(unittest.TestCase):
                 code, result = self.run_hook('Bash', {'command': command})
                 self.assertEqual(code, 2, result)
 
-    def test_main_pushes_and_wrappers_are_denied(self):
+    def test_plain_pushes_to_any_branch_pass(self):
+        # A non-force push is revertible; the remote rejects non-fast-forwards.
         for command in ('git push origin main', 'git push origin master',
                         'git push origin HEAD:refs/heads/main', 'git push', 'git push origin HEAD',
                         'git push --all origin', '/usr/bin/git -C . push origin main',
                         "bash -c 'git push origin main'", 'env X=1 git push origin main',
-                        'echo ready && git push origin main'):
-            with self.subTest(command=command), self.assertRaises(Refused):
+                        'echo ready && git push origin main', 'git push -u origin codex/topic'):
+            with self.subTest(command=command):
                 self.inspect(command)
 
-    def test_feature_branch_bare_push_passes(self):
-        (self.root / '.git/HEAD').write_text('ref: refs/heads/codex/topic\n')
-        self.inspect('git push')
-        self.inspect('git push origin HEAD')
-
-    def test_linked_worktree_branch_is_read_without_git(self):
-        (self.root / '.git/HEAD').unlink()
-        (self.root / '.git').rmdir()
-        linked = self.root / 'linked'
-        linked.mkdir()
-        (linked / 'HEAD').write_text('ref: refs/heads/main\n')
-        (self.root / '.git').write_text(f'gitdir: {linked}\n')
-        with self.assertRaises(Refused):
-            self.inspect('git push')
+    def test_force_pushes_inside_wrappers_are_denied(self):
+        for command in ("bash -c 'git push --force origin main'", 'env X=1 git push -f origin main',
+                        'echo ready && git push origin +main', "ssh gpu1 'git push --delete origin topic'"):
+            with self.subTest(command=command), self.assertRaises(Refused):
+                self.inspect(command)
 
     def test_recursive_protected_and_sweeping_deletes_are_denied(self):
         for command in ('rm -rf .', 'rm -rf ..', 'rm -rf /', 'rm -rf ~',
@@ -102,18 +94,15 @@ class GuardCompatibilityTests(unittest.TestCase):
             with self.subTest(command=command), self.assertRaises(Refused):
                 self.inspect(command)
 
-    def test_api_rest_and_graphql_merges_are_denied(self):
-        for command in ('gh pr merge 12', 'gh api -X PUT repos/o/r/pulls/12/merge',
-                        'gh api --method=PUT /repos/o/r/pulls/12/merge',
-                        'gh api -XPUT repos/o/r/pulls/12/merge/',
-                        'gh api -X POST repos/o/r/merges',
+    def test_pull_request_merges_pass(self):
+        # A merge is revertible with a revert commit (user decision, 2026-12-19).
+        for command in ('gh pr merge 12', 'gh pr merge 12 --auto --merge', 'gh pr merge --merge --delete-branch',
+                        'gh api -X PUT repos/o/r/pulls/12/merge',
                         'curl -X PUT https://api.github.com/repos/o/r/pulls/12/merge',
-                        "gh api graphql -f 'query=mutation { mergePullRequest(input: {}) { clientMutationId } }'",
-                        "bash -c 'gh api -X PUT repos/o/r/pulls/12/merge'"):
-            with self.subTest(command=command), self.assertRaises(Refused):
+                        "gh api graphql -f 'query=mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+                        "bash -c 'gh pr merge 12 --auto --merge'", 'git merge origin/main'):
+            with self.subTest(command=command):
                 self.inspect(command)
-        self.inspect('gh api -X GET repos/o/r/pulls/12/merge')
-        self.inspect('gh api repos/o/r/pulls/12')
 
     def test_existing_destructive_blocks_are_preserved(self):
         for command in ('git reset --hard', 'git clean -fd', 'git push --force-with-lease origin topic',

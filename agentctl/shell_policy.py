@@ -2,6 +2,11 @@
 
 Returns reasons only; the caller denies them rather than emitting Codex's
 unsupported ``ask`` decision. This is a command-text guard, not a sandbox.
+
+Only irreversible steps are flagged: rewriting or deleting remote history,
+discarding local work, and recursive deletion of protected or sweeping
+targets. Ordinary pushes (to any branch, fast-forward only) and pull-request
+merges are revertible and pass (user decision, 2026-12-19).
 """
 
 import os
@@ -15,7 +20,6 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"}
 REDIRECT = re.compile(r"^[<>&]+$")
 SHELL_C_FLAG = re.compile(r"^-[a-zA-Z]*c[a-zA-Z]*$")
-PROTECTED_BRANCHES = {"main", "master"}
 PROTECTED_RM = ("/home/itec/emanuele/Datasets", "/home/itec/emanuele/Models", "Datasets", "Models")
 SWEEPING_RM = {"/", "~", "~/", "$HOME", "${HOME}", ".", "./", "..", "../", "*", "/*", "~/*"}
 FORCE_PUSH_FLAGS = {"--force", "--mirror", "--delete", "--prune"}
@@ -60,74 +64,24 @@ def split_segments(text):
     return segments
 
 
-def current_branch(directory):
-    """The checked-out branch of the repository containing `directory`, or None."""
-    if not directory:
-        return None
-    path = os.path.abspath(directory)
-    while True:
-        dotgit = os.path.join(path, ".git")
-        if os.path.isdir(dotgit):
-            head = os.path.join(dotgit, "HEAD")
-            break
-        if os.path.isfile(dotgit):  # linked worktree: ".git" names the real git dir
-            try:
-                with open(dotgit) as handle:
-                    line = handle.read().strip()
-            except OSError:
-                return None
-            if not line.startswith("gitdir:"):
-                return None
-            gitdir = line[len("gitdir:"):].strip()
-            head = os.path.join(path, gitdir, "HEAD")
-            break
-        parent = os.path.dirname(path)
-        if parent == path:
-            return None
-        path = parent
-    try:
-        with open(head) as handle:
-            content = handle.read().strip()
-    except OSError:
-        return None
-    prefix = "ref: refs/heads/"
-    return content[len(prefix):] if content.startswith(prefix) else None
-
-
-def check_push(flags, positional, cwd):
+def check_push(flags, positional):
+    """Deny only pushes that rewrite or delete remote refs; a plain push is revertible."""
     for flag in flags:
         if flag in FORCE_PUSH_FLAGS or flag.startswith(("--force-with-lease", "--force-if-includes")):
             return [(DENY, "git push with --force, --mirror, --delete or --prune rewrites or deletes remote history")]
         if "f" in short_flags(flag) or "d" in short_flags(flag):
             return [(DENY, "git push -f or -d rewrites or deletes remote history")]
-    if "--all" in flags or "--branches" in flags:
-        return [(ASK, "git push --all pushes every branch, including main")]
-    results = []
-    refs = positional[1:]  # positional[0] is the remote
-    dests = []
-    for ref in refs:
+    for ref in positional[1:]:  # positional[0] is the remote
         if ref.startswith(("+", ":")):
             return [(DENY, f"git push refspec {ref!r} forces or deletes a remote ref")]
-        dest = ref.split(":", 1)[1] if ":" in ref else ref
-        dests.append(dest.replace("refs/heads/", "", 1))
-    if not refs or any(dest in ("HEAD", "@") for dest in dests):
-        # A bare push, or a push of HEAD, goes to the current branch.
-        branch = current_branch(cwd)
-        if branch is None:
-            results.append((ASK, "git push of the current branch, which could not be determined"))
-        else:
-            dests.append(branch)
-    for dest in dests:
-        if dest in PROTECTED_BRANCHES:
-            results.append((ASK, f"git push to {dest!r} needs your explicit go-ahead"))
-    return results
+    return []
 
 
 def check_git_subcommand(sub, rest, cwd):
     flags = [arg for arg in rest if arg.startswith("-") and arg != "-"]
     positional = [arg for arg in rest if not arg.startswith("-")]
     if sub == "push":
-        return check_push(flags, positional, cwd)
+        return check_push(flags, positional)
     if sub == "reset" and "--hard" in rest:
         return [(DENY, "git reset --hard discards uncommitted work")]
     if sub == "clean" and any(arg == "--force" or "f" in short_flags(arg) for arg in flags):
@@ -178,30 +132,6 @@ def check_rm(rest):
     return []
 
 
-def check_api_merge(rest):
-    method = None
-    for index, arg in enumerate(rest):
-        if arg in {"-X", "--method", "--request"} and index + 1 < len(rest):
-            method = rest[index + 1].upper()
-        elif arg.startswith(("--method=", "--request=")):
-            method = arg.split("=", 1)[1].upper()
-        elif arg.startswith("-X") and len(arg) > 2:
-            method = arg[2:].upper()
-    mutation = any(re.search(r"\b(?:mergePullRequest|mergeBranch|enablePullRequestAutoMerge)\b", arg)
-                   for arg in rest)
-    endpoint = any(re.search(r"/repos/[^/]+/[^/]+/(?:pulls/[^/]+/merge|merges)/?(?:[?#]|$)", "/" + arg.lstrip("/"))
-                   for arg in rest)
-    if mutation or (method not in {"GET", "HEAD", "OPTIONS"} and endpoint):
-        return [(ASK, "GitHub API merge needs your explicit go-ahead")]
-    return []
-
-
-def check_gh(rest):
-    if "pr" in rest and "merge" in rest:
-        return [(ASK, "gh pr merge needs your explicit go-ahead")]
-    return check_api_merge(rest) if "api" in rest else []
-
-
 def check_ssh(rest, depth):
     results = []
     for arg in rest:
@@ -244,10 +174,6 @@ def evaluate(text, depth=0, cwd=None):
                 results += check_git(rest, cwd)
             elif name == "rm":
                 results += check_rm(rest)
-            elif name == "gh":
-                results += check_gh(rest)
-            elif name == "curl":
-                results += check_api_merge(rest)
             elif name == "ssh":
                 results += check_ssh(rest, depth)
             elif name in SHELLS:
